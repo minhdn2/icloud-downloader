@@ -99,52 +99,27 @@ def download_videos(api, output_dir, limit=None):
                 print(f"\n[Video #{processed}] Starting download: {filename}")
                 sys.stdout.flush()
                 
-                # Download file in original quality
+                # Stream the original file to disk, so big files do not sit in RAM
                 start_time = time.time()
                 print("  Downloading (original quality)...", end='', flush=True)
                 
-                # Get download object - photo.download() uses original version by default
-                # This downloads the full-resolution, uncompressed original file
-                download = photo.download()
+                part_path = filepath.with_suffix(filepath.suffix + '.part')
+                bytes_downloaded = 0
+                chunk_size = 256 * 1024  # 256KB chunks
+                last_print = time.time()
                 
-                # Handle different download types
-                if isinstance(download, bytes):
-                    # Download returned bytes directly - just write it
-                    with open(filepath, 'wb') as f:
-                        f.write(download)
-                    
-                    elapsed_time = time.time() - start_time
-                    downloaded += 1
-                    file_size_mb = len(download) / (1024 * 1024)
-                    avg_speed = (len(download) / elapsed_time / (1024 * 1024)) if elapsed_time > 0 else 0
-                    print(f"\r  ✓ Complete: {file_size_mb:.1f} MB in {elapsed_time:.1f}s @ {avg_speed:.2f} MB/s" + " " * 20)
-                    
-                else:
-                    # Download returned response object - stream it
-                    if hasattr(download, 'raw'):
-                        response = download.raw
-                        content_length = response.headers.get('content-length')
-                        total_size = int(content_length) if content_length else None
-                    else:
-                        response = download
-                        total_size = None
+                with requests.get(photo.download_url(), stream=True) as response:
+                    response.raise_for_status()
+                    content_length = response.headers.get('content-length')
+                    total_size = int(content_length) if content_length else None
                     
                     if total_size:
                         print(f"\r  File size: {total_size / (1024 * 1024):.1f} MB" + " " * 20)
                     
-                    # Save to file with progress
-                    bytes_downloaded = 0
-                    chunk_size = 256 * 1024  # 256KB chunks
-                    last_print = time.time()
-                    
-                    with open(filepath, 'wb') as f:
+                    with open(part_path, 'wb') as f:
                         print("  Progress: 0.0%", end='', flush=True)
                         
-                        while True:
-                            chunk = response.read(chunk_size)
-                            if not chunk:
-                                break
-                            
+                        for chunk in response.iter_content(chunk_size):
                             f.write(chunk)
                             bytes_downloaded += len(chunk)
                             
@@ -153,25 +128,25 @@ def download_videos(api, output_dir, limit=None):
                             if current_time - last_print >= 0.5:
                                 elapsed_time = current_time - start_time
                                 if elapsed_time > 0:
-                                    speed = bytes_downloaded / elapsed_time
-                                    speed_mb = speed / (1024 * 1024)
+                                    speed_mb = bytes_downloaded / elapsed_time / (1024 * 1024)
+                                    mb_downloaded = bytes_downloaded / (1024 * 1024)
                                     
                                     if total_size:
                                         progress = (bytes_downloaded / total_size) * 100
-                                        mb_downloaded = bytes_downloaded / (1024 * 1024)
                                         mb_total = total_size / (1024 * 1024)
                                         print(f"\r  Progress: {progress:.1f}% ({mb_downloaded:.1f}/{mb_total:.1f} MB) @ {speed_mb:.2f} MB/s", end='', flush=True)
                                     else:
-                                        mb_downloaded = bytes_downloaded / (1024 * 1024)
                                         print(f"\r  Progress: {mb_downloaded:.1f} MB @ {speed_mb:.2f} MB/s", end='', flush=True)
                                 
                                 last_print = current_time
-                    
-                    elapsed_time = time.time() - start_time
-                    downloaded += 1
-                    file_size_mb = bytes_downloaded / (1024 * 1024)
-                    avg_speed = (bytes_downloaded / elapsed_time / (1024 * 1024)) if elapsed_time > 0 else 0
-                    print(f"\r  ✓ Complete: {file_size_mb:.1f} MB in {elapsed_time:.1f}s @ {avg_speed:.2f} MB/s" + " " * 20)
+                
+                # Rename only after the full file is on disk
+                os.replace(part_path, filepath)
+                elapsed_time = time.time() - start_time
+                downloaded += 1
+                file_size_mb = bytes_downloaded / (1024 * 1024)
+                avg_speed = (bytes_downloaded / elapsed_time / (1024 * 1024)) if elapsed_time > 0 else 0
+                print(f"\r  ✓ Complete: {file_size_mb:.1f} MB in {elapsed_time:.1f}s @ {avg_speed:.2f} MB/s" + " " * 20)
                 
                 if limit and downloaded >= limit:
                     print(f"\nReached download limit of {limit}")
